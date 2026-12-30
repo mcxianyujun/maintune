@@ -9,6 +9,7 @@ from maintainer.db import Config, Repository, Task, Timeline, database
 from maintainer.plugin_system import (
     PluginCapabilityBroker,
     PluginCapabilityError,
+    PluginError,
     PluginPackageError,
     PluginPackageManager,
     PluginProcess,
@@ -247,6 +248,42 @@ def test_plugin_crash_does_not_crash_host(tmp_path):
             await process.request("health", {})
     asyncio.run(scenario())
     assert 2 + 2 == 4
+
+
+def test_reader_failure_terminates_child_and_rejects_pending_request():
+    class BrokenStdout:
+        async def readline(self):
+            raise ValueError("stream line exceeds the configured limit")
+
+    class FakeProcess:
+        def __init__(self):
+            self.stdout = BrokenStdout()
+            self.returncode = None
+            self.killed = False
+
+        def kill(self):
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self):
+            return self.returncode
+
+    async def scenario():
+        process = object.__new__(PluginProcess)
+        process.process = FakeProcess()
+        process.pending = {}
+        process._sanitize = lambda value: value
+        pending = asyncio.get_running_loop().create_future()
+        process.pending["request"] = pending
+
+        await process._reader()
+
+        assert process.process.killed is True
+        assert pending.done()
+        with pytest.raises(PluginError, match="Plugin process exited"):
+            pending.result()
+
+    asyncio.run(scenario())
 
 
 @pytest.fixture

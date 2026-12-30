@@ -674,6 +674,17 @@ class PluginProcess:
                             future.set_exception(PluginError(self._sanitize(str(message["error"].get("message", "Plugin error")))))
                         else:
                             future.set_result(message.get("result"))
+        except Exception:
+            # A failed reader leaves the child alive but unable to answer any
+            # more requests.  Terminate it so callers observe a failed plugin
+            # instead of waiting for every later request to time out.
+            process = self.process
+            if process and process.returncode is None:
+                try:
+                    process.kill()
+                    await process.wait()
+                except Exception:
+                    pass
         finally:
             error = PluginError("Plugin process exited")
             for future in self.pending.values():
